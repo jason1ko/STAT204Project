@@ -1,0 +1,482 @@
+---
+title: "Project Code Review"
+author: "Hanjun Ko"
+format: 
+  html:
+    toc: true
+    embed-resources: true
+    code-fold: true
+---
+
+# 1. Data Preprocessing
+
+You can download the original data [here](https://davidcard.berkeley.edu/data_sets.html)
+```{r}
+library(here)
+library(tidyverse)
+library(dplyr)
+library(ggplot2)
+
+njpa <- read.table(here('data','public.dat'))
+head(njpa)
+```
+
+The original data has no column name, while the column names are listed in codebook. I changed the names manually as follows.
+```{r}
+colnames(njpa) <-c(
+  'sheet','chain','co_owned','state','southj','centralj','northj','pa1','pa2','shore',	
+  'ncalls',	'empft','emppt','nmgrs','wage_st','inctime','firstinc','bonus','pctaff',	
+  'meals','open','hrsopen','psoda','pfry','pentree','nregs','nregs11','type2','status2',
+  'date2','ncalls2','empft2','emppt2','nmgrs2','wage_st2','inctime2','firstin2','special2',
+  'meals2','open2r',	'hrsopen2',	'psoda2',	'pfry2',	'pentree2',	'nregs2',	'nregs112')
+```
+
+The original data has some characters, which should've been numeric. So I changed the format by selecting the certain character columns and changing the format into numeric as follows.
+```{r}
+# change chr to numeric
+numeric_vars <- c(
+  "empft", "emppt", "nmgrs", "wage_st",
+  "inctime", "firstinc", "pctaff",
+  "psoda", "pfry", "pentree", "nregs", "nregs11",
+  "ncalls2", "empft2", "emppt2", "nmgrs2", "wage_st2",
+  "inctime2", "firstin2", "special2", "meals2",
+  "open2r", "hrsopen2", "psoda2", "pfry2", "pentree2",
+  "nregs2", "nregs112"
+)
+njpa <- njpa %>%
+  mutate(across(all_of(numeric_vars), as.numeric))
+```
+
+Similary, there are several numeric columns that should've been factor. I selected the certain numeric columns and converted them into factors as follows.
+```{r}
+# factor
+njpa <- njpa %>%
+  mutate(
+    chain = factor(chain),
+
+    co_owned = factor(co_owned),
+    state = factor(state),
+
+    southj = factor(southj),
+    centralj = factor(centralj),
+    northj = factor(northj),
+    pa1 = factor(pa1),
+    pa2 = factor(pa2),
+    shore = factor(shore),
+
+    bonus = factor(bonus),
+    meals = factor(meals),
+    type2 = factor(type2),
+    status2 = factor(status2),
+    special2 = factor(special2),
+    meals2 = factor(meals2)
+  )
+
+summary(njpa)
+```
+
+# 2. Paper Reproduction
+
+## (1) Difference-in-Differences (DiD)
+
+The main statistical analysis is the **Difference-in-Differences**. Difference-in-Differences (DiD) compare the **difference in changes** between the two groups (treatment vs control). The basic DiD regression form is
+$$Y_{it} = \beta_0 + \beta_1\text{Treat}_i + \beta_2\text{Post}_t + \beta_3\text{Treat}_i\times\text{Post}_t +\epsilon_{it}$$
+
+where $Y_{it}$ is the outcome for unit $i$ at time $t$, $\text{Treat}_i$ is 1 if the unit belongs to the treatment group and 0 otherwise, $\text{Post}_t$ is 1 after treatment; 0 before treatment, and $\text{Treat}_i\times\text{Post}_t$ is the interaction between treatment group and post-treatment period. Most of all, the coefficient $\beta_3$ is the DiD treatment effect. That is, the null and alternative hypothesis is as follows:
+$$
+\begin{aligned}
+H_0 &: \beta_3 = 0 \\
+H_A &: \beta_3 \neq 0
+\end{aligned}
+$$
+
+This explain why $\beta_3$ is the DiD effect. Recall that there are 2 values (0 and 1) for `treat` and `post` respectively. Then, the regression predicts four different values. That is:
+
+| Treat | Post | Interaction | Predicted Y |
+|------|------|------|------|
+| 0 | 0 | 0 | $\beta_0$ |
+| 0 | 1 | 0 | $\beta_0 + \beta_2$ |
+| 1 | 0 | 0 | $\beta_0 + \beta_1$ |
+| 1 | 1 | 1 | $\beta_0 + \beta_1 + \beta_2 + \beta_3$ |
+
+The DiD is the difference between the treatment group and control group. The difference between the treatment group is 
+$$\Delta_T =Y_{T,Post}-Y_{T,Pre}=(\beta_0+\beta_1+\beta_2+\beta_3)-(\beta_0+\beta_1) = \beta_2+\beta_3,$$
+
+while the control group change is
+$$\Delta_C =Y_{C,Post}-Y_{C,Pre}=(\beta_0+\beta_2)-(\beta_0) = \beta_2.$$
+
+Then, the DiD is
+$$\text{DiD} = \Delta_T - \Delta_C = (\beta_2 + \beta_3)-\beta_2 = \beta_3.$$
+
+## (2) Paper Result
+
+Main experiment is "Did raising the minimum wage reduce employment?" and the main outcome is restaurant employment, measured in full-time-equivalent (FTE) workers. In the main experiment, the FTE is defined as 
+$$\text{FTE} = \text{Full Time Employees} + 0.5\text{Part Time Employees}$$
+
+The paper's main finding was +2.76 FTE employees change in New Jersey, with a t statistic of 2.03. This paper does not explicitly suggest its p-value.
+
+## (3) Coding
+
+Here is how I reproduced. Define the column `fte` and `fte2` representing full-time employment in the first and second interview.
+```{r}
+njpa <- njpa %>%
+  mutate(
+    fte  = empft + 0.5 * emppt + nmgrs,
+    fte2 = empft2 + 0.5 * emppt2 + nmgrs2
+  ) %>%
+  filter(
+    !is.na(fte),
+    !is.na(fte2)
+  )
+```
+
+Our goal is to convert the data into long format. I added two columns for full-time employment in original data `njpa`. I need to turn these into one column to conduct regression, which is the main reason for converting into long format.
+```{r}
+njpa_long <- njpa %>%
+  select(sheet, state, fte, fte2) %>%
+  pivot_longer(
+    cols = c(fte, fte2),
+    names_to = "period",
+    values_to = "employment"
+  ) %>%
+  mutate(
+    post = ifelse(period == "fte2",1,0)
+  )
+head(njpa_long)
+```
+
+After conducting the DiD regression, the $\beta_3$ turns out to be 2.750 with p-value 0.1126 which is greater than 0.05 (usual significance level). So we accept the null hypothesis, that is, there is no strong statistical evidence to conclude that the minimum-wage increase caused employment to increase.
+```{r}
+model0 <- lm(
+  employment ~ state * post,
+  data = njpa_long
+)
+summary(model0)
+```
+
+I can make similar result of the difference using manual calculation. The `employment_summary` stores the result of full-time employment difference by the states. It says the difference between the states is 2.75, which is same as the previous regression result.
+```{r}
+employment_summary <- njpa %>%
+  group_by(state) %>%
+  summarise(
+    mean_before = mean(fte, na.rm = TRUE),
+    mean_after = mean(fte2, na.rm = TRUE),
+
+    change = mean_after - mean_before,
+    number = n(),
+    .groups = "drop"
+  )
+
+employment_summary
+
+nj_change <- employment_summary %>%
+  filter(state == 1) %>%
+  pull(change)
+
+pa_change <- employment_summary %>%
+  filter(state == 0) %>%
+  pull(change)
+nj_change - pa_change
+```
+
+# 3. Data Analysis
+
+## (1) Did fast-food restaurants more exposed to New Jersey’s minimum-wage increase experience larger changes in their full-time employment share between the first and second interviews?
+
+The FTE share can be defined as 
+$$\text{FTShare}_t = \frac{\text{empft}_t}{\text{empft}_t + \text{emppt}_t}$$
+
+where $t$ stands for $t$th survey. And our response variable is
+$$\Delta\text{FTShare} = \text{FTShare}_2 - \text{FTShare}_1.$$
+```{r}
+njpa <- njpa %>%
+  mutate(
+    FTShare1 = empft / (empft + emppt),
+    FTShare2 = empft2 / (empft2 + emppt2),
+    Change_FTShare = FTShare2 - FTShare1
+  )
+```
+
+I've selected the following explanatory variable for this linear regression model: `pctaff`, `state`, `chain`, `co_owned`. The main purpose is to check whether the $\beta_1$ is statistically significant.
+$$\Delta\text{FTShare}_t =
+\beta_0+\beta_1 \text{pctaff}_i+\beta_2 \text{state}_i+\beta_3 \text{chain}_i+\beta_4 \text{co-owned}_i+\epsilon_i
+$$
+
+Before I run the linear regression, I erased the rows which include missing values in those columns. Also, I'll only handle the stores that responded to the 2nd interview.
+```{r}
+njpa <- njpa %>%
+  filter(
+    !is.na(FTShare1),
+    !is.na(FTShare2),
+    !is.na(pctaff),
+    !is.na(state),
+    !is.na(chain),
+    !is.na(co_owned),
+    status2 == 1
+  )
+
+nrow(njpa)
+```
+
+The result of this linear regression is as follows: the $\beta_1$ turns out to be 0.0005 and its p-value is 0.255, which is much bigger than significance level 0.05. So we accept this null hypothesis $H_0$, the percentage of employees affected by the minimum-wage increase is not associated with the change in full-time employment share ($\beta_1 = 0$).
+```{r}
+model1 <- lm(
+  Change_FTShare ~ pctaff + state + chain + co_owned,
+  data = njpa
+)
+summary(model1)
+```
+
+Here comes the diagnosis. The first one checks the linearity and constant variance assumption. Given that the red line is flat and the dots are evenly distributed around the line, the linearity and constant variance assumption hold.
+```{r}
+plot(model1, which = 1) # linearity, constant variance O
+plot(model1, which = 2) # normality O
+```
+
+
+## (2) Did New Jersey’s minimum-wage increase affect managerial employment at fast-food restaurants relative to Pennsylvania?
+
+
+### 1) DiD Regression Result
+
+Our goal is to convert the data into long format. The original dataset records the managerial employment in two columns. We need to turn these into one outcome column, which is the main reason for converting into long format. For your information, `sheet` stands for the restaurant.
+```{r}
+njpa2_long <- njpa %>%
+  select(
+    sheet,
+    state,
+    nmgrs,
+    nmgrs2
+  ) %>%
+  pivot_longer(
+    cols = c(nmgrs, nmgrs2),
+    names_to = "period",
+    values_to = "managers"
+  ) %>%
+  mutate(
+    post = ifelse(period == "nmgrs2", 1, 0)
+  )
+
+head(njpa2_long)
+```
+
+After we conduct the DiD regression, the $\beta_3$ turns out to be -0.008853 with p-value 0.965. So, we accept the null hypothesis that $\beta_3$ equals to 0. That is, there is insufficient evidence of a relative change in managerial employment.
+```{r}
+model2 <- lm(managers ~ state * post, data = njpa2_long)
+summary(model2)
+```
+
+We can check the DiD value by comparing with manual calculation result. This calculation also shows that the DiD is -0.008852665.
+```{r}
+group_means <- njpa2_long %>%
+  group_by(state, post) %>%
+  summarise(
+    mean_managers = mean(managers, na.rm = TRUE),
+    observations = n(),
+    .groups = "drop"
+  )
+
+NJ_before <- group_means %>%
+  filter(state == 1, post == 0) %>%
+  pull(mean_managers)
+
+NJ_after <- group_means %>%
+  filter(state == 1, post == 1) %>%
+  pull(mean_managers)
+
+PA_before <- group_means %>%
+  filter(state == 0, post == 0) %>%
+  pull(mean_managers)
+
+PA_after <- group_means %>%
+  filter(state == 0, post == 1) %>%
+  pull(mean_managers)
+
+(NJ_after - NJ_before) - (PA_after - PA_before)
+```
+
+### 2) Diagnosis
+
+The most important assumption of DiD is the **parallel trend** assumption, which concerns how the treatment and control groups would have evolved over time absent the treatment. With only two periods, you cannot directly observe the untreated New Jersey trend after the policy. However, plotting the group means lets you visualize how the outcomes changed.
+
+First, make a new data using the previous long format data to store the average managerial employment by 2 interviews.
+```{r}
+group_means2 <- njpa2_long %>%
+  group_by(state, post) %>%
+  summarise(
+    mean_employment = mean(managers, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    state = ifelse(state == 1, "NJ", "PA")
+  )
+```
+
+Then, plot the data as follows. The difference between 2nd and 1st interview in PA is similar to that in NJ, which lead to similar trend between two states. This suggests that employment in the two states followed relatively similar trends over the observation period.
+```{r}
+ggplot(group_means2,
+       aes(x = as.numeric(post), y = mean_employment,
+           color = state, group = state)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) + 
+  #scale_x_discrete(breaks = c("0", "1"),labels = c("1st", "2nd"))
+  scale_x_continuous(breaks = c(0, 1),labels = c("1st", "2nd")) +
+  labs(
+    title = "Managerial Employment Trends: New Jersey vs Pennsylvania",
+    x = "Interview Period",
+    y = "Average Managerial Employment",
+    color = "State"
+  ) +
+  theme_minimal()
+```
+
+## (3) Did the minimum-wage increase produce different employment responses among company-owned and franchised fast-food restaurants?
+
+### 1) Triple DiD
+
+The triple DiD takes the difference between two ordinary DiD estimates: One DiD estimate for franchised restaurants, and another DiD estimate for company-owned restaurants. Then, our regression form is as follows and the goal is to check whether the the three-way interaction coefficient $\beta_7$ is significant.
+$$
+\begin{aligned}
+Y_{it}={}&\beta_0+\beta_1 NJ_i+\beta_2 Post_t
++\beta_3 Company_i\\
+&+\beta_4(NJ_i\times Post_t)\\
+&+\beta_5(NJ_i\times Company_i)\\
+&+\beta_6(Post_t\times Company_i)\\
+&+\beta_7(NJ_i\times Post_t\times Company_i)
++\epsilon_{it}
+\end{aligned}
+$$
+
+where $Y$ represents the number of employees, `company` represents whether it's francised. 
+
+This is how the $\beta_7$ becomes the triple DiD. For franchised restaurants, $Company=0$. Therefore, the regression becomes:
+$$Y_{it}=\beta_0+\beta_1 NJ_i+\beta_2 Post_t+\beta_4(NJ_i\times Post_t)+\epsilon$$
+
+Then, the four predicted outcomes are as follows:
+
+| Group | Before | After |
+|------|------|------|
+| PA | $\beta_0$ | $\beta_0 + \beta_2$ |
+| NJ | $\beta_0 + \beta_1$ | $\beta_0 + \beta_1 + \beta_2 + \beta_4$ |
+
+The DiD calculation is
+$$
+\begin{aligned}
+\text{DiD}_{Franchise} &= (NJ_{after} - NJ_{before}) - (PA_{after} - PA_{before}) \\
+&= \bigl((\beta_0 + \beta_1 + \beta_2 + \beta_4) - (\beta_0 + \beta_1)\bigr) - \bigl((\beta_0 + \beta_2) - \beta_0\bigr) \\ &= \beta_4.
+\end{aligned}
+$$
+
+For company-owned restaurants, $Company=1$. The regression becomes:
+$$
+\begin{aligned}
+Y_{it}={}&\beta_0+\beta_1 NJ_i+\beta_2 Post_t+\beta_3\\
+&+\beta_4(NJ_i\times Post_t)
++\beta_5 NJ_i+\beta_6 Post_t\\
+&+\beta_7(NJ_i\times Post_t)+\epsilon
+\end{aligned}
+$$
+
+The four predicted outcomes are:
+
+| Group | Before | After |
+|------|------|------|
+| PA | $\beta_0+\beta_3$ | $\beta_0 + \beta_2 + \beta_3 + \beta_6$ |
+| NJ | $\beta_0 + \beta_1 + \beta_3 + \beta_5$ | $\beta_0 + \beta_1 + \beta_2 + \beta_3 + \beta_4 + \beta_5 + \beta_6 + \beta_7$ |
+
+The DiD calculation is
+$$
+\begin{aligned}
+DiD_{Company}
+&=[(NJ_{after}-NJ_{before})]-[(PA_{after}-PA_{before})] \\
+&=[(\beta_0+\beta_1+\beta_2+\beta_3+
+\beta_4+\beta_5+\beta_6+\beta_7)-(\beta_0+\beta_1+\beta_3+\beta_5)]\\
+&-[(\beta_0+\beta_2+\beta_3+\beta_6)-(\beta_0+\beta_3)] \\
+&= \beta_4 + \beta_7.
+\end{aligned}
+$$
+
+Then, the triple DiD becomes
+$$
+DDD=DiD_{Company}-DiD_{Franchise} = \beta_7.
+$$
+
+### 2) DiD Regression Result
+
+For the outcome, I decided to use full-time-equivalent employment (FTE) as follows:
+$$\text{FTE} = \text{Full Time} + 0.5(\text{Part Time}) + \text{Managers}.$$
+```{r}
+njpa <- njpa %>%
+  mutate(
+    emp_pre = empft + 0.5 * emppt + nmgrs,
+    emp_post = empft2 + 0.5 * emppt2 + nmgrs2
+  )
+```
+
+Similar to simple DiD case, I converted the data into long format.
+```{r}
+njpa3_long <- njpa %>%
+  select(sheet, state, co_owned, emp_pre, emp_post) %>%
+  pivot_longer(
+    cols = c(emp_pre, emp_post),
+    names_to = "period",
+    values_to = "employment"
+  ) %>%
+  rename(
+    company = co_owned
+  ) %>%
+  mutate(
+    post = as.integer(period == "emp_post"),
+  )
+```
+
+Now, we conduct the triple DiD regression, and it turns out that the three-way interaction coefficient is -0.3434 with p-value 0.926240. So we accept the null hypothesis, that is, there is no statistically significant evidence that the minimum-wage increase had different employment effects for company-owned and franchised restaurants.
+```{r}
+model3 <- lm(
+  employment ~ state * post * company,
+  data = njpa3_long
+)
+summary(model3)
+```
+
+
+### 3) Diagnosis
+
+Before plotting, I made a data showing mean employment by company owning type before and after the interview in each state.
+```{r}
+group_means3 <- njpa3_long %>%
+  group_by(state, post, company) %>%
+  summarise(
+    mean_employment = mean(employment, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    state = ifelse(state == 1, "NJ", "PA"),
+    period = ifelse(post == 1, "2nd", "1st"),
+    company = ifelse(company == 1, "Company-owned", "Franchised") 
+  )
+group_means3
+```
+
+The result shows the NJ and PA lines do not have identical slopes in either ownership category. However, they do not cross over each other, so this does not establish that the parallel trends assumption is violated.
+```{r}
+ggplot(
+  group_means3,
+  aes(
+    x = post, y = mean_employment,
+    color = state, group = state
+  )
+) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  facet_wrap(~ company) + # divide the plot by company column
+  scale_x_continuous(breaks = c(0, 1),labels = c("1st", "2nd")) +
+  labs(
+    title = "Employment Trends by Ownership Type",
+    subtitle = "New Jersey vs Pennsylvania",
+    x = "Interview Period",
+    y = "Average Employment",
+    color = "State"
+  ) +
+  theme_minimal()
+```
